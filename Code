@@ -1,0 +1,224 @@
+"""
+Numerical verification for:
+"On the dimension-dependent L^p--L^4 Khintchine constant"
+
+Computes:
+1. Table 1: Rescaled deficit n*(gamma_p/gamma_4 - C_{p,4,n})
+2. Table 2: Hessian (log F_n)''(1) vs predicted -2(p-4)/(3(n+1)^2)
+3. Verification of Conjecture 1.3 (flat vector is global maximiser)
+4. Verification of the cancellation (Proposition 4.1)
+"""
+
+import numpy as np
+from scipy.special import gamma as Gamma, comb
+from scipy.optimize import minimize
+from itertools import product as iproduct
+
+
+# === Gaussian moments ===
+
+def gamma_p(p):
+    """gamma_p = (E|G|^p)^{1/p} for G ~ N(0,1)."""
+    return (2**(p/2) * Gamma((p+1)/2) / np.sqrt(np.pi))**(1/p)
+
+def mu_p(p):
+    """E|G|^p."""
+    return 2**(p/2) * Gamma((p+1)/2) / np.sqrt(np.pi)
+
+
+# === Exact Rademacher moments ===
+
+def flat_moment(n, q):
+    """Exact E|S_n/sqrt(n)|^q using binomial distribution."""
+    val = 0.0
+    for k in range(n + 1):
+        s = (2*k - n) / np.sqrt(n)
+        prob = comb(n, k, exact=True) / 2**n
+        val += prob * abs(s)**q
+    return val
+
+def flat_ratio(n, p):
+    """||S_n/sqrt(n)||_p / ||S_n/sqrt(n)||_4 for the flat vector."""
+    return flat_moment(n, p)**(1/p) / flat_moment(n, 4)**0.25
+
+
+# === F_n(x) = ||x + S_n||_p / ||x + S_n||_4 ===
+
+def Fn(x, n, p):
+    """F_n(x) = (E|x+S_n|^p)^{1/p} / (E(x+S_n)^4)^{1/4}."""
+    mp, m4 = 0.0, 0.0
+    for k in range(n + 1):
+        s = 2*k - n
+        prob = comb(n, k, exact=True) / 2**n
+        mp += prob * abs(x + s)**p
+        m4 += prob * (x + s)**4
+    return mp**(1/p) / m4**0.25
+
+
+# === Hessian computation ===
+
+def hessian(n, p):
+    """Exact (log F_n)''(1) and predicted value."""
+    N = n + 1
+    vals = np.array([2*k - n + 1 for k in range(n + 1)], dtype=np.float64)
+    probs = np.array([comb(n, k, exact=True) / 2**n for k in range(n + 1)])
+
+    Tp   = np.sum(probs * np.abs(vals)**p)
+    Tpm2 = np.sum(probs * np.abs(vals)**(p - 2))
+    Tsgn = np.sum(probs * vals * np.abs(vals)**(p - 2))
+    T4   = np.sum(probs * vals**4)
+    T3   = np.sum(probs * vals**3)
+
+    h, hp, hpp = Tp, p * Tsgn, p * (p - 1) * Tpm2
+    g, gp, gpp = T4, 4 * T3, 12 * N
+
+    d2 = hpp/(p*h) - hp**2/(p*h**2) - gpp/(4*g) + gp**2/(4*g**2)
+    pred = -2*(p - 4) / (3*N**2)
+    return d2, pred
+
+
+# === C_{p,4,n} by optimisation over S^{n-1} ===
+
+def Cpn_optimize(n, p, n_restarts=30):
+    """Compute C_{p,4,n} by optimising ||S_a||_p/||S_a||_4 over S^{n-1}."""
+    signs = np.array(list(iproduct([-1, 1], repeat=n)), dtype=np.float64)
+
+    def neg_ratio(a_raw):
+        a = a_raw / np.linalg.norm(a_raw)
+        S = signs @ a
+        return -(np.mean(np.abs(S)**p)**(1/p)) / (np.mean(S**4)**0.25)
+
+    best = 0.0
+    for t in range(n_restarts):
+        a0 = np.ones(n)/np.sqrt(n) if t == 0 else np.random.randn(n)
+        a0 /= np.linalg.norm(a0)
+        res = minimize(neg_ratio, a0, method='Nelder-Mead',
+                       options={'maxiter': 5000, 'xatol': 1e-12, 'fatol': 1e-14})
+        best = max(best, -res.fun)
+    return best
+
+
+# === G_n(c/sqrt(n)) for cancellation verification ===
+
+def Gn_shifted(c, n, p):
+    """G_n(c/sqrt(n)) = ||c/sqrt(n) + X_n||_p / ||c/sqrt(n) + X_n||_4."""
+    y = c / np.sqrt(n)
+    mp, m4 = 0.0, 0.0
+    for k in range(n + 1):
+        xval = (2*k - n) / np.sqrt(n)
+        prob = comb(n, k, exact=True) / 2**n
+        mp += prob * abs(y + xval)**p
+        m4 += prob * (y + xval)**4
+    return mp**(1/p) / m4**0.25
+
+
+# ======================================================================
+#                           MAIN COMPUTATIONS
+# ======================================================================
+
+if __name__ == '__main__':
+    gp4 = gamma_p(4)
+    P_VALUES = [5, 6, 8, 10, 12]
+
+    # ------------------------------------------------------------------
+    # TABLE 1: Rescaled deficit
+    # ------------------------------------------------------------------
+    print("=" * 70)
+    print("TABLE 1: Rescaled deficit  delta_{p,n} = n*(gamma_p/gamma_4 - C_{p,4,n})")
+    print("=" * 70)
+    n_values_tab1 = [10, 50, 100, 500, 1000]
+    header = f"{'p':>3}" + "".join(f"{'n='+str(n):>10}" for n in n_values_tab1) + f"{'L_p':>10}"
+    print(header)
+    print("-" * len(header))
+    for p in [5, 6, 8]:
+        gp = gamma_p(p)
+        Cp4 = gp / gp4
+        Lp = (p - 4) * gp / (12 * gp4)
+        row = f"{p:>3}"
+        for n in n_values_tab1:
+            r = flat_ratio(n, p)
+            delta = n * (Cp4 - r)
+            row += f"{delta:>10.4f}"
+        row += f"{Lp:>10.4f}"
+        print(row)
+
+    # Richardson extrapolation
+    print("\nRichardson extrapolation (2*delta_1000 - delta_500):")
+    for p in [5, 6, 8]:
+        gp = gamma_p(p)
+        Cp4 = gp / gp4
+        d500  = 500  * (Cp4 - flat_ratio(500, p))
+        d1000 = 1000 * (Cp4 - flat_ratio(1000, p))
+        extrap = 2*d1000 - d500
+        Lp = (p - 4) * gp / (12 * gp4)
+        print(f"  p={p}: extrapolated = {extrap:.6f}, predicted = {Lp:.6f}")
+
+    # ------------------------------------------------------------------
+    # TABLE 2: Hessian
+    # ------------------------------------------------------------------
+    print("\n" + "=" * 70)
+    print("TABLE 2: Hessian (log F_n)''(1)  —  Computed (C) vs Predicted (P)")
+    print("=" * 70)
+    n_values_tab2 = [2, 5, 10, 20, 50]
+    header = f"{'p':>3}"
+    for n in n_values_tab2:
+        header += f"{'C(n='+str(n)+')':>11}{'P':>8}"
+    print(header)
+    print("-" * len(header))
+    for p in [5, 6, 8]:
+        row = f"{p:>3}"
+        for n in n_values_tab2:
+            c, pr = hessian(n, p)
+            row += f"{c:>11.5f}{pr:>8.5f}"
+        print(row)
+
+    # ------------------------------------------------------------------
+    # CONJECTURE VERIFICATION: flat vector = global maximiser
+    # ------------------------------------------------------------------
+    print("\n" + "=" * 70)
+    print("CONJECTURE VERIFICATION: C_{p,4,n} vs flat vector ratio")
+    print("(exact enumeration + Nelder-Mead, n <= 10)")
+    print("=" * 70)
+    for p in [5, 6, 8]:
+        gp = gamma_p(p)
+        Cp4 = gp / gp4
+        print(f"\np = {p}, gamma_p/gamma_4 = {Cp4:.8f}")
+        for n in [3, 5, 8, 10]:
+            Cpn = Cpn_optimize(n, p, n_restarts=30)
+            fr = flat_ratio(n, p)
+            gap = Cpn - fr
+            print(f"  n={n:2d}: C_pn={Cpn:.10f}, flat={fr:.10f}, gap={gap:.2e}")
+
+    # ------------------------------------------------------------------
+    # CONJECTURE VERIFICATION: F_n(x) maximised at x=1 (grid search)
+    # ------------------------------------------------------------------
+    print("\n" + "=" * 70)
+    print("CONJECTURE VERIFICATION: sup_{x>=1} F_n(x) = F_n(1)?  (grid search)")
+    print("=" * 70)
+    for p in [5, 6, 8]:
+        print(f"\np = {p}:")
+        for n in [5, 10, 20, 50]:
+            xs = np.linspace(1.0, max(5*n, 50), 100000)
+            Fs = np.array([Fn(x, n, p) for x in xs])
+            i_max = np.argmax(Fs)
+            F1 = Fn(1.0, n, p)
+            print(f"  n={n:3d}: F(1)={F1:.10f}, max F={Fs[i_max]:.10f}, "
+                  f"at x={xs[i_max]:.3f}, gap={Fs[i_max]-F1:.2e}")
+
+    # ------------------------------------------------------------------
+    # CANCELLATION VERIFICATION (Proposition 4.1)
+    # ------------------------------------------------------------------
+    print("\n" + "=" * 70)
+    print("CANCELLATION: n*(gamma_p/gamma_4 - G_n(c/sqrt(n))) for various c")
+    print("=" * 70)
+    for p in [5, 6, 8]:
+        gp = gamma_p(p)
+        R0 = gp / gp4
+        Lp = (p - 4) * gp / (12 * gp4)
+        print(f"\np = {p}, L_p = {Lp:.6f}")
+        for n in [50, 200]:
+            print(f"  n = {n}:")
+            for c in [1.0, 2.0, 3.0, 5.0]:
+                Gn = Gn_shifted(c, n, p)
+                nd = n * (R0 - Gn)
+                print(f"    c={c:4.1f}: n*deficit = {nd:.6f}  (diff from L_p: {nd-Lp:+.6f})")
