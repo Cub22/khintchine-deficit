@@ -1,4 +1,5 @@
-khintchine-deficit
+Khintchine-deficit
+
 Numerical companion to the paper:
 
 On the dimension-dependent Lp–L4 Khintchine constant
